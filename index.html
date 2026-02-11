@@ -1,0 +1,716 @@
+<!doctype html>
+<html lang="en" class="h-full">
+ <head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Crossword Puzzle Generator</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/_sdk/element_sdk.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&amp;family=Crimson+Pro:wght@400;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    body {
+      box-sizing: border-box;
+    }
+    .font-display { font-family: 'Crimson Pro', Georgia, serif; }
+    .font-mono { font-family: 'Space Mono', monospace; }
+    
+    .crossword-cell {
+      width: 36px;
+      height: 36px;
+      border: 2px solid currentColor;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      font-weight: 700;
+      text-transform: uppercase;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    
+    .crossword-cell.filled {
+      background: currentColor;
+    }
+    
+    .crossword-cell .cell-number {
+      position: absolute;
+      top: 1px;
+      left: 2px;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 1;
+    }
+    
+    .crossword-cell input {
+      width: 100%;
+      height: 100%;
+      border: none;
+      background: transparent;
+      text-align: center;
+      font-size: 18px;
+      font-weight: 700;
+      text-transform: uppercase;
+      outline: none;
+      padding-top: 4px;
+      font-family: 'Space Mono', monospace;
+    }
+    
+    .crossword-cell input:focus {
+      box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.5);
+    }
+    
+    @media (max-width: 768px) {
+      .crossword-cell {
+        width: 44px;
+        height: 44px;
+      }
+      
+      .crossword-cell input {
+        font-size: 20px;
+      }
+    }
+    
+    .word-entry {
+      animation: slideIn 0.3s ease-out;
+    }
+    
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(-10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    
+    .toast {
+      animation: toastIn 0.3s ease-out, toastOut 0.3s ease-out 2.7s forwards;
+    }
+    
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateY(20px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    
+    @keyframes toastOut {
+      from { opacity: 1; }
+      to { opacity: 0; }
+    }
+    
+    @media print {
+      body {
+        background: white !important;
+      }
+      #app {
+        background: white !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .crossword-cell input {
+        border: 1px solid #000 !important;
+        background: white !important;
+        color: #000 !important;
+      }
+      .crossword-cell .cell-number {
+        color: #000 !important;
+      }
+    }
+  </style>
+  <style>@view-transition { navigation: auto; }</style>
+  <script src="/_sdk/data_sdk.js" type="text/javascript"></script>
+ </head>
+ <body class="h-full">
+  <div id="app" class="h-full w-full overflow-auto"></div>
+  <script>
+    const defaultConfig = {
+      puzzle_title: "My Crossword Puzzle",
+      background_color: "#1a1a2e",
+      surface_color: "#16213e",
+      text_color: "#edf2f4",
+      primary_color: "#e94560",
+      secondary_color: "#0f3460",
+      font_family: "Crimson Pro",
+      font_size: 16
+    };
+
+    let config = { ...defaultConfig };
+    let words = [];
+    let grid = [];
+    let gridSize = 15;
+    let placedWords = [];
+    let currentView = 'input';
+
+    function showToast(message, type = 'success') {
+      const existing = document.querySelector('.toast-container');
+      if (existing) existing.remove();
+      
+      const toast = document.createElement('div');
+      toast.className = 'toast-container fixed bottom-4 left-1/2 transform -translate-x-1/2 z-50';
+      toast.innerHTML = `
+        <div class="toast px-6 py-3 rounded-lg shadow-lg font-mono text-sm" 
+             style="background: ${type === 'success' ? config.primary_color : '#ef4444'}; color: white;">
+          ${message}
+        </div>
+      `;
+      document.body.appendChild(toast);
+      setTimeout(() => toast.remove(), 3000);
+    }
+
+    function initializeGrid() {
+      grid = [];
+      for (let i = 0; i < gridSize; i++) {
+        grid[i] = [];
+        for (let j = 0; j < gridSize; j++) {
+          grid[i][j] = { letter: '', wordIds: [], number: null };
+        }
+      }
+    }
+
+    function canPlaceWord(word, row, col, direction) {
+      const letters = word.toUpperCase().split('');
+      
+      for (let i = 0; i < letters.length; i++) {
+        const r = direction === 'across' ? row : row + i;
+        const c = direction === 'across' ? col + i : col;
+        
+        if (r < 0 || r >= gridSize || c < 0 || c >= gridSize) return false;
+        
+        const cell = grid[r][c];
+        if (cell.letter && cell.letter !== letters[i]) return false;
+      }
+      
+      if (direction === 'across') {
+        if (col > 0 && grid[row][col - 1].letter) return false;
+        if (col + letters.length < gridSize && grid[row][col + letters.length].letter) return false;
+      } else {
+        if (row > 0 && grid[row - 1][col].letter) return false;
+        if (row + letters.length < gridSize && grid[row + letters.length][col].letter) return false;
+      }
+      
+      return true;
+    }
+
+    function placeWord(wordObj, row, col, direction) {
+      const letters = wordObj.word.toUpperCase().split('');
+      
+      for (let i = 0; i < letters.length; i++) {
+        const r = direction === 'across' ? row : row + i;
+        const c = direction === 'across' ? col + i : col;
+        
+        grid[r][c].letter = letters[i];
+        grid[r][c].wordIds.push(wordObj.id);
+      }
+      
+      placedWords.push({
+        ...wordObj,
+        row,
+        col,
+        direction
+      });
+    }
+
+    function findIntersections(word) {
+      const letters = word.toUpperCase().split('');
+      const intersections = [];
+      
+      for (const placed of placedWords) {
+        const placedLetters = placed.word.toUpperCase().split('');
+        
+        for (let i = 0; i < letters.length; i++) {
+          for (let j = 0; j < placedLetters.length; j++) {
+            if (letters[i] === placedLetters[j]) {
+              const newDir = placed.direction === 'across' ? 'down' : 'across';
+              let newRow, newCol;
+              
+              if (placed.direction === 'across') {
+                newRow = placed.row - i;
+                newCol = placed.col + j;
+              } else {
+                newRow = placed.row + j;
+                newCol = placed.col - i;
+              }
+              
+              intersections.push({ row: newRow, col: newCol, direction: newDir });
+            }
+          }
+        }
+      }
+      
+      return intersections;
+    }
+
+    function generateCrossword() {
+      initializeGrid();
+      placedWords = [];
+      
+      if (words.length === 0) {
+        showToast('Add some words first!', 'error');
+        return false;
+      }
+      
+      const sortedWords = [...words].sort((a, b) => b.word.length - a.word.length);
+      
+      const firstWord = sortedWords[0];
+      const startRow = Math.floor(gridSize / 2);
+      const startCol = Math.floor((gridSize - firstWord.word.length) / 2);
+      placeWord(firstWord, startRow, startCol, 'across');
+      
+      for (let i = 1; i < sortedWords.length; i++) {
+        const wordObj = sortedWords[i];
+        const intersections = findIntersections(wordObj.word);
+        let placed = false;
+        
+        for (const pos of intersections) {
+          if (canPlaceWord(wordObj.word, pos.row, pos.col, pos.direction)) {
+            placeWord(wordObj, pos.row, pos.col, pos.direction);
+            placed = true;
+            break;
+          }
+        }
+        
+        if (!placed) {
+          for (let attempt = 0; attempt < 100; attempt++) {
+            const dir = Math.random() > 0.5 ? 'across' : 'down';
+            const maxR = dir === 'down' ? gridSize - wordObj.word.length : gridSize;
+            const maxC = dir === 'across' ? gridSize - wordObj.word.length : gridSize;
+            const r = Math.floor(Math.random() * maxR);
+            const c = Math.floor(Math.random() * maxC);
+            
+            if (canPlaceWord(wordObj.word, r, c, dir)) {
+              placeWord(wordObj, r, c, dir);
+              placed = true;
+              break;
+            }
+          }
+        }
+      }
+      
+      let num = 1;
+      for (let r = 0; r < gridSize; r++) {
+        for (let c = 0; c < gridSize; c++) {
+          if (grid[r][c].letter) {
+            const startsAcross = placedWords.some(w => w.direction === 'across' && w.row === r && w.col === c);
+            const startsDown = placedWords.some(w => w.direction === 'down' && w.row === r && w.col === c);
+            
+            if (startsAcross || startsDown) {
+              grid[r][c].number = num;
+              placedWords.forEach(w => {
+                if (w.row === r && w.col === c) w.number = num;
+              });
+              num++;
+            }
+          }
+        }
+      }
+      
+      return placedWords.length > 0;
+    }
+
+    function render() {
+      const app = document.getElementById('app');
+      const customFont = config.font_family || defaultConfig.font_family;
+      const baseFontStack = 'Georgia, serif';
+      const baseSize = config.font_size || defaultConfig.font_size;
+      
+      app.style.background = config.background_color;
+      app.style.fontFamily = `${customFont}, ${baseFontStack}`;
+      
+      if (currentView === 'input') {
+        renderInputView(app, baseSize);
+      } else {
+        renderPuzzleView(app, baseSize);
+      }
+    }
+
+    function renderInputView(app, baseSize) {
+      app.innerHTML = `
+        <div class="min-h-full p-4 md:p-8">
+          <div class="max-w-2xl mx-auto">
+            <header class="text-center mb-8">
+              <div class="inline-flex items-center gap-3 mb-4">
+                <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
+                  <rect x="2" y="2" width="12" height="12" rx="2" fill="${config.primary_color}"/>
+                  <rect x="14" y="2" width="12" height="12" rx="2" stroke="${config.text_color}" stroke-width="2"/>
+                  <rect x="26" y="2" width="12" height="12" rx="2" fill="${config.primary_color}"/>
+                  <rect x="2" y="14" width="12" height="12" rx="2" stroke="${config.text_color}" stroke-width="2"/>
+                  <rect x="14" y="14" width="12" height="12" rx="2" fill="${config.secondary_color}"/>
+                  <rect x="26" y="14" width="12" height="12" rx="2" stroke="${config.text_color}" stroke-width="2"/>
+                  <rect x="2" y="26" width="12" height="12" rx="2" fill="${config.primary_color}"/>
+                  <rect x="14" y="26" width="12" height="12" rx="2" stroke="${config.text_color}" stroke-width="2"/>
+                  <rect x="26" y="26" width="12" height="12" rx="2" fill="${config.primary_color}"/>
+                </svg>
+                <h1 id="main-title" class="font-display text-3xl md:text-4xl font-bold" style="color: ${config.text_color}">
+                  ${config.puzzle_title}
+                </h1>
+              </div>
+              <p class="font-mono text-sm opacity-70" style="color: ${config.text_color}">
+                Add words and clues to generate your puzzle
+              </p>
+            </header>
+            
+            <div class="rounded-2xl p-4 md:p-6 mb-6" style="background: ${config.surface_color}">
+              <form id="word-form" class="flex flex-col sm:flex-row gap-2 md:gap-3">
+                <div class="flex-1">
+                  <label for="word-input" class="block text-xs font-mono mb-1 opacity-70" style="color: ${config.text_color}">Word</label>
+                  <input 
+                    type="text" 
+                    id="word-input" 
+                    placeholder="Enter a word"
+                    class="w-full px-3 md:px-4 py-3 rounded-lg font-mono text-sm focus:outline-none focus:ring-2"
+                    style="background: ${config.background_color}; color: ${config.text_color}; border: 2px solid ${config.secondary_color};"
+                  >
+                </div>
+                <div class="flex-1">
+                  <label for="clue-input" class="block text-xs font-mono mb-1 opacity-70" style="color: ${config.text_color}">Clue</label>
+                  <input 
+                    type="text" 
+                    id="clue-input" 
+                    placeholder="Enter the clue"
+                    class="w-full px-3 md:px-4 py-3 rounded-lg font-mono text-sm focus:outline-none focus:ring-2"
+                    style="background: ${config.background_color}; color: ${config.text_color}; border: 2px solid ${config.secondary_color};"
+                  >
+                </div>
+                <div class="flex items-end">
+                  <button 
+                    type="submit"
+                    class="px-4 md:px-6 py-3 rounded-lg font-mono text-sm font-bold transition-all hover:scale-105 active:scale-95"
+                    style="background: ${config.primary_color}; color: white;"
+                  >
+                    Add
+                  </button>
+                </div>
+              </form>
+            </div>
+            
+            <div id="words-list" class="space-y-2 md:space-y-3 mb-6">
+              ${words.length === 0 ? `
+                <div class="text-center py-12 rounded-2xl border-2 border-dashed opacity-50" style="border-color: ${config.secondary_color}">
+                  <svg class="w-12 h-12 mx-auto mb-3" fill="none" viewBox="0 0 24 24" stroke="${config.text_color}" stroke-width="1.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                  </svg>
+                  <p class="font-mono text-sm" style="color: ${config.text_color}">No words added yet</p>
+                </div>
+              ` : words.map((w, i) => `
+                <div class="word-entry flex items-center gap-3 md:gap-4 p-3 md:p-4 rounded-xl" style="background: ${config.surface_color}">
+                  <div class="w-8 h-8 md:w-10 md:h-10 rounded-lg flex items-center justify-center font-mono font-bold flex-shrink-0" style="background: ${config.primary_color}; color: white;">
+                    ${i + 1}
+                  </div>
+                  <div class="flex-1 min-w-0">
+                    <p class="font-bold uppercase tracking-wide text-sm md:text-base" style="color: ${config.text_color}">${w.word}</p>
+                    <p class="font-mono text-xs md:text-sm opacity-70 truncate" style="color: ${config.text_color}">${w.clue}</p>
+                  </div>
+                  <button 
+                    onclick="removeWord(${i})"
+                    class="p-2 rounded-lg transition-all hover:scale-110 active:scale-95 flex-shrink-0"
+                    style="background: ${config.background_color}"
+                  >
+                    <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="${config.primary_color}" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+            
+            ${words.length >= 2 ? `
+              <button 
+                onclick="handleGenerate()"
+                class="w-full py-4 rounded-xl font-display text-lg md:text-xl font-bold transition-all hover:scale-[1.02] active:scale-[0.98]"
+                style="background: linear-gradient(135deg, ${config.primary_color}, ${config.secondary_color}); color: white;"
+              >
+                ✨ Generate Crossword
+              </button>
+            ` : `
+              <div class="text-center py-4 rounded-xl font-mono text-xs md:text-sm opacity-50" style="background: ${config.surface_color}; color: ${config.text_color}">
+                Add at least 2 words to generate a puzzle
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+      
+      document.getElementById('word-form').addEventListener('submit', handleAddWord);
+    }
+
+    function renderPuzzleView(app, baseSize) {
+      const acrossClues = placedWords.filter(w => w.direction === 'across').sort((a, b) => a.number - b.number);
+      const downClues = placedWords.filter(w => w.direction === 'down').sort((a, b) => a.number - b.number);
+      
+      let minR = gridSize, maxR = 0, minC = gridSize, maxC = 0;
+      for (let r = 0; r < gridSize; r++) {
+        for (let c = 0; c < gridSize; c++) {
+          if (grid[r][c].letter) {
+            minR = Math.min(minR, r);
+            maxR = Math.max(maxR, r);
+            minC = Math.min(minC, c);
+            maxC = Math.max(maxC, c);
+          }
+        }
+      }
+      
+      app.innerHTML = `
+        <div class="min-h-full p-4 md:p-8">
+          <div class="max-w-5xl mx-auto">
+            <header class="text-center mb-6">
+              <h1 id="main-title" class="font-display text-2xl md:text-3xl font-bold mb-3" style="color: ${config.text_color}">
+                ${config.puzzle_title}
+              </h1>
+              <button 
+                onclick="handleBack()"
+                class="no-print inline-flex items-center gap-2 px-3 md:px-4 py-2 rounded-lg font-mono text-xs md:text-sm transition-all hover:scale-105 active:scale-95"
+                style="background: ${config.surface_color}; color: ${config.text_color}"
+              >
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
+                </svg>
+                Edit Words
+              </button>
+            </header>
+            
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 md:gap-6 mb-6">
+              <div class="lg:col-span-1 flex flex-col gap-4">
+                <div class="overflow-x-auto lg:overflow-x-visible pb-2">
+                  <div class="inline-block lg:block p-4 rounded-xl" style="background: ${config.surface_color}">
+                    <div id="crossword-grid" style="color: ${config.text_color}">
+                      ${(() => {
+                        let gridHtml = '';
+                        for (let r = minR; r <= maxR; r++) {
+                          gridHtml += '<div class="flex">';
+                          for (let c = minC; c <= maxC; c++) {
+                            const cell = grid[r][c];
+                            if (cell.letter) {
+                              gridHtml += `
+                                <div class="crossword-cell" data-row="${r}" data-col="${c}" style="background: white; border-color: ${config.secondary_color}">
+                                  ${cell.number ? `<span class="cell-number" style="color: ${config.primary_color}">${cell.number}</span>` : ''}
+                                  <input type="text" maxlength="1" data-answer="${cell.letter}">
+                                </div>
+                              `;
+                            } else {
+                              gridHtml += `<div class="crossword-cell filled" style="background: ${config.background_color}; border-color: ${config.background_color}"></div>`;
+                            }
+                          }
+                          gridHtml += '</div>';
+                        }
+                        return gridHtml;
+                      })()}
+                    </div>
+                  </div>
+                </div>
+              </div>
+              
+              <div class="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
+                <div class="rounded-xl p-3 md:p-4 overflow-y-auto" style="background: ${config.surface_color}; max-height: 400px">
+                  <h3 class="font-display text-base md:text-lg font-bold mb-3 flex items-center gap-2 sticky top-0" style="color: ${config.primary_color}">
+                    <span class="w-5 h-5 md:w-6 md:h-6 rounded flex items-center justify-center text-xs flex-shrink-0" style="background: ${config.primary_color}; color: white">→</span>
+                    <span>Across</span>
+                  </h3>
+                  <div class="space-y-2">
+                    ${acrossClues.map(w => `
+                      <p class="font-mono text-xs md:text-sm" style="color: ${config.text_color}">
+                        <span class="font-bold" style="color: ${config.primary_color}">${w.number}.</span> ${w.clue}
+                      </p>
+                    `).join('')}
+                  </div>
+                </div>
+                
+                <div class="rounded-xl p-3 md:p-4 overflow-y-auto" style="background: ${config.surface_color}; max-height: 400px">
+                  <h3 class="font-display text-base md:text-lg font-bold mb-3 flex items-center gap-2 sticky top-0" style="color: ${config.primary_color}">
+                    <span class="w-5 h-5 md:w-6 md:h-6 rounded flex items-center justify-center text-xs flex-shrink-0" style="background: ${config.primary_color}; color: white">↓</span>
+                    <span>Down</span>
+                  </h3>
+                  <div class="space-y-2">
+                    ${downClues.map(w => `
+                      <p class="font-mono text-xs md:text-sm" style="color: ${config.text_color}">
+                        <span class="font-bold" style="color: ${config.primary_color}">${w.number}.</span> ${w.clue}
+                      </p>
+                    `).join('')}
+                  </div>
+                </div>
+              </div>
+            </div>
+            
+            <div class="no-print mt-6 flex flex-wrap justify-center gap-2 md:gap-3">
+              <button 
+                onclick="handleCheck()"
+                class="px-3 md:px-6 py-2 md:py-3 rounded-xl font-mono text-xs md:text-sm font-bold transition-all hover:scale-105 active:scale-95"
+                style="background: ${config.primary_color}; color: white"
+              >
+                ✓ Check
+              </button>
+              <button 
+                onclick="handleReveal()"
+                class="px-3 md:px-6 py-2 md:py-3 rounded-xl font-mono text-xs md:text-sm font-bold transition-all hover:scale-105 active:scale-95"
+                style="background: ${config.secondary_color}; color: white"
+              >
+                👁 Reveal
+              </button>
+              <button 
+                onclick="handleClear()"
+                class="px-3 md:px-6 py-2 md:py-3 rounded-xl font-mono text-xs md:text-sm font-bold transition-all hover:scale-105 active:scale-95"
+                style="background: ${config.secondary_color}; color: white"
+              >
+                🔄 Clear
+              </button>
+              <button 
+                onclick="handlePrint()"
+                class="px-3 md:px-6 py-2 md:py-3 rounded-xl font-mono text-xs md:text-sm font-bold transition-all hover:scale-105 active:scale-95"
+                style="background: ${config.primary_color}; color: white"
+              >
+                🖨 Print
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+      
+      const inputs = document.querySelectorAll('#crossword-grid input');
+      inputs.forEach((input, index) => {
+        input.addEventListener('input', (e) => {
+          e.target.value = e.target.value.toUpperCase();
+          if (e.target.value && inputs[index + 1]) {
+            inputs[index + 1].focus();
+          }
+        });
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Backspace' && !e.target.value && inputs[index - 1]) {
+            inputs[index - 1].focus();
+          } else if (e.key === 'ArrowRight' && inputs[index + 1]) {
+            inputs[index + 1].focus();
+          } else if (e.key === 'ArrowLeft' && inputs[index - 1]) {
+            inputs[index - 1].focus();
+          }
+        });
+        input.addEventListener('click', () => {
+          input.select();
+        });
+      });
+    }
+
+    function handleAddWord(e) {
+      e.preventDefault();
+      const wordInput = document.getElementById('word-input');
+      const clueInput = document.getElementById('clue-input');
+      
+      const word = wordInput.value.trim().replace(/[^a-zA-Z]/g, '');
+      const clue = clueInput.value.trim();
+      
+      if (!word || !clue) {
+        showToast('Please enter both a word and a clue', 'error');
+        return;
+      }
+      
+      if (word.length < 2) {
+        showToast('Word must be at least 2 letters', 'error');
+        return;
+      }
+      
+      if (words.some(w => w.word.toUpperCase() === word.toUpperCase())) {
+        showToast('This word already exists', 'error');
+        return;
+      }
+      
+      words.push({ id: Date.now(), word, clue });
+      wordInput.value = '';
+      clueInput.value = '';
+      wordInput.focus();
+      
+      render();
+      showToast('Word added!');
+    }
+
+    window.removeWord = function(index) {
+      words.splice(index, 1);
+      render();
+    };
+
+    window.handleGenerate = function() {
+      if (generateCrossword()) {
+        currentView = 'puzzle';
+        render();
+        showToast(`Puzzle generated with ${placedWords.length} words!`);
+      } else {
+        showToast('Could not generate puzzle. Try different words.', 'error');
+      }
+    };
+
+    window.handleBack = function() {
+      currentView = 'input';
+      render();
+    };
+
+    window.handleCheck = function() {
+      const inputs = document.querySelectorAll('#crossword-grid input');
+      let correct = 0;
+      let total = 0;
+      
+      inputs.forEach(input => {
+        total++;
+        const answer = input.dataset.answer;
+        const value = input.value.toUpperCase();
+        
+        if (value === answer) {
+          correct++;
+          input.style.backgroundColor = '#d1fae5';
+        } else if (value) {
+          input.style.backgroundColor = '#fee2e2';
+        }
+      });
+      
+      showToast(`${correct}/${total} correct!`);
+    };
+
+    window.handleReveal = function() {
+      const inputs = document.querySelectorAll('#crossword-grid input');
+      inputs.forEach(input => {
+        input.value = input.dataset.answer;
+        input.style.backgroundColor = '#fef3c7';
+      });
+      showToast('All answers revealed!');
+    };
+
+    window.handleClear = function() {
+      const inputs = document.querySelectorAll('#crossword-grid input');
+      inputs.forEach(input => {
+        input.value = '';
+        input.style.backgroundColor = 'white';
+      });
+      showToast('Puzzle cleared!');
+    };
+
+    window.handlePrint = function() {
+      const inputs = document.querySelectorAll('#crossword-grid input');
+      inputs.forEach(input => {
+        input.style.backgroundColor = 'white';
+      });
+      
+      setTimeout(() => {
+        window.print();
+      }, 100);
+    };
+
+    if (window.elementSdk) {
+      window.elementSdk.init({
+        defaultConfig,
+        onConfigChange: async (newConfig) => {
+          config = { ...defaultConfig, ...newConfig };
+          render();
+        },
+        mapToCapabilities: (cfg) => ({
+          recolorables: [
+            { get: () => cfg.background_color || defaultConfig.background_color, set: (v) => { cfg.background_color = v; window.elementSdk.setConfig({ background_color: v }); } },
+            { get: () => cfg.surface_color || defaultConfig.surface_color, set: (v) => { cfg.surface_color = v; window.elementSdk.setConfig({ surface_color: v }); } },
+            { get: () => cfg.text_color || defaultConfig.text_color, set: (v) => { cfg.text_color = v; window.elementSdk.setConfig({ text_color: v }); } },
+            { get: () => cfg.primary_color || defaultConfig.primary_color, set: (v) => { cfg.primary_color = v; window.elementSdk.setConfig({ primary_color: v }); } },
+            { get: () => cfg.secondary_color || defaultConfig.secondary_color, set: (v) => { cfg.secondary_color = v; window.elementSdk.setConfig({ secondary_color: v }); } }
+          ],
+          borderables: [],
+          fontEditable: { get: () => cfg.font_family || defaultConfig.font_family, set: (v) => { cfg.font_family = v; window.elementSdk.setConfig({ font_family: v }); } },
+          fontSizeable: { get: () => cfg.font_size || defaultConfig.font_size, set: (v) => { cfg.font_size = v; window.elementSdk.setConfig({ font_size: v }); } }
+        }),
+        mapToEditPanelValues: (cfg) => new Map([
+          ["puzzle_title", cfg.puzzle_title || defaultConfig.puzzle_title]
+        ])
+      });
+    }
+
+    render();
+  </script>
+ <script>(function(){function c(){var b=a.contentDocument||a.contentWindow.document;if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'9cc5c90b846f7a2d',t:'MTc3MDgzMzI0MS4wMDAwMDA='};var a=document.createElement('script');a.nonce='';a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+  </html>
